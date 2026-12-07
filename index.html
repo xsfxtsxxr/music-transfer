@@ -32,7 +32,7 @@
     <div class="hero-copy">
       <div class="eyebrow"><span class="eyebrow-line"></span> 离线 · 无损 · 批量</div>
       <h1>把下载的音乐，<br><span class="gradient-text">还原成它本来的样子</span></h1>
-      <p class="hero-desc">各平台下载目录里那些 <code>.ncm</code>、<code>.qmcflac</code>、<code>.kgm</code>、<code>.kwm</code> 文件，其实只是被加了一层锁。音锁在浏览器里把这层锁去掉，还原出原本的 MP3 / FLAC / M4A 音频流，一个字节都不重新编码。</p>
+      <p class="hero-desc">各平台下载目录里那些 <code>.ncm</code>、<code>.qmcflac</code>、<code>.kgm</code>、<code>.kwm</code> 文件，其实只是被加了一层锁。音锁在浏览器里把这层锁去掉，还原出原本的 MP3 / FLAC / M4A 音频流，一个字节都不重新编码；需要统一格式时，也能一键转成 MP3 / FLAC / WAV。</p>
       <div class="hero-actions">
         <a class="btn primary" href="#workspace">开始转换 <span aria-hidden="true">↓</span></a>
         <a class="btn ghost" href="#formats">查看支持格式</a>
@@ -81,6 +81,30 @@
       <div class="dz-title">把加密音乐拖到这里</div>
       <div class="dz-sub">或 <span>点击选择文件</span>，支持一次选择多个</div>
       <div class="dz-chips"><span>.ncm</span><span>.qmc / .qmcflac</span><span>.mflac / .mgg</span><span>.kgm / .vpr</span><span>.kwm</span><span>更多</span></div>
+    </div>
+
+    <div class="format-bar">
+      <div class="format-info">
+        <div class="format-title">输出格式</div>
+        <div class="format-hint" id="formatHint">直接还原原始音频流，零音质损失，不做任何重编码</div>
+      </div>
+      <div class="format-controls">
+        <div class="format-options" id="formatOptions" role="group" aria-label="输出格式">
+          <button type="button" class="fmt-pill active" data-format="original">原始格式</button>
+          <button type="button" class="fmt-pill" data-format="mp3">MP3</button>
+          <button type="button" class="fmt-pill" data-format="flac">FLAC</button>
+          <button type="button" class="fmt-pill" data-format="wav">WAV</button>
+        </div>
+        <label class="bitrate-wrap" id="bitrateWrap" hidden>
+          <span>码率</span>
+          <select id="mp3Bitrate">
+            <option value="128">128 kbps</option>
+            <option value="192" selected>192 kbps</option>
+            <option value="256">256 kbps</option>
+            <option value="320">320 kbps</option>
+          </select>
+        </label>
+      </div>
     </div>
 
     <div class="toolbar">
@@ -147,8 +171,8 @@
     <div class="guide-grid">
       <article class="gcard">
         <div class="gcard-num">01</div>
-        <h3>是「解密还原」，不是「转码」</h3>
-        <p>加密文件内部本来就是完整的 MP3 / FLAC / M4A 音频流，只是被逐字节异或打乱了。音锁把它还原成原始字节，因此<strong>零音质损失</strong>；输出后缀由文件魔数自动判定，而不是强行改成 .mp3。若确实需要改变编码格式，请用 ffmpeg 等工具做二次转码。</p>
+        <h3>默认还原，按需转码</h3>
+        <p>加密文件内部本来就是完整的 MP3 / FLAC / M4A 音频流，只是被逐字节打乱。默认的「原始格式」把原始字节还给你，<strong>零音质损失</strong>；如果确实需要统一格式，把输出切换为 MP3 / FLAC / WAV，就会在浏览器内真正重新编码（MP3 有损，FLAC / WAV 无损）。源格式与目标一致时会自动透传，不会多编一次。</p>
       </article>
       <article class="gcard">
         <div class="gcard-num">02</div>

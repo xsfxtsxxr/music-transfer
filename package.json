@@ -8,6 +8,10 @@
     "dev": "node scripts/serve.mjs",
     "start": "node scripts/serve.mjs",
     "test": "node tests/run.mjs",
-    "test:browser": "node tests/ui-check.mjs"
+    "test:encode": "node tests/encode.mjs",
+    "test:bitstream": "node tests/flac-parse.mjs",
+    "test:browser": "node tests/ui-check.mjs",
+    "test:transcode": "node tests/transcode-ui.mjs",
+    "test:roundtrip": "node tests/cap-check.mjs"
   }
 }

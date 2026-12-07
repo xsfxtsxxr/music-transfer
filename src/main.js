@@ -2,6 +2,7 @@ import { formatSize, fileExtension, stripExtension, safeName } from './utils.js'
 import { decryptFile, PLATFORM } from './index.js';
 import { setKgmMask } from './kgm.js';
 import { makeZip } from './zip.js';
+import { TARGETS, decodeToPcm } from './transcode.js';
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -22,6 +23,13 @@ const state = {
   mask: null,
   maskName: '',
   mainRunning: false,
+  target: 'original',
+  bitrate: 192,
+  encodeWorker: null,
+  encodeHandlers: new Map(),
+  encodeDead: false,
+  transcodeQueue: [],
+  transcodeRunning: false,
 };
 
 const refs = {
@@ -31,6 +39,8 @@ const refs = {
   btnDownloadAll: $('#btnDownloadAll'), btnRetry: $('#btnRetry'), btnClear: $('#btnClear'),
   maskDrop: $('#maskDrop'), maskInput: $('#maskInput'), maskStatus: $('#maskStatus'),
   maskPanel: $('#maskPanel'), toast: $('#toast'), matrixBody: $('#matrixTable tbody'),
+  formatOptions: $('#formatOptions'), formatHint: $('#formatHint'),
+  bitrateWrap: $('#bitrateWrap'), mp3Bitrate: $('#mp3Bitrate'),
 };
 
 let toastTimer = null;
@@ -142,9 +152,12 @@ function updateCard(item) {
 
   const labels = { queued: '排队中', running: '解密中', done: '已完成', error: '失败' };
   u.status.className = `fc-status ${item.status}`;
-  u.status.textContent = item.status === 'running'
-    ? `${Math.round(item.progress * 100)}%`
-    : labels[item.status];
+  if (item.status === 'running') {
+    const stage = item.stage === 'decode' ? '解码中' : item.stage === 'encode' ? '编码中' : '';
+    u.status.textContent = stage || `${Math.round(item.progress * 100)}%`;
+  } else {
+    u.status.textContent = labels[item.status];
+  }
   u.fill.style.width = `${Math.round(item.progress * 100)}%`;
 
   u.result.replaceChildren();
@@ -161,8 +174,9 @@ function updateCard(item) {
     }
     const arrow = el('span', 'arrow', '→');
     const text = el('div', 'meta-text');
+    const origin = r.transcodedFrom ? ` · 由 ${r.transcodedFrom.replace('.', '').toUpperCase()} 重编码` : '';
     text.append(el('b', '', r.suggestedName));
-    text.append(el('span', 'fc-meta-sub', `${r.formatLabel} · ${formatSize(r.audio.length)}${r.meta.title ? ` · ${r.meta.title}${r.meta.artist ? ' / ' + r.meta.artist : ''}` : ''}`));
+    text.append(el('span', 'fc-meta-sub', `${r.formatLabel}${origin} · ${formatSize(r.audio.length)}${r.meta.title ? ` · ${r.meta.title}${r.meta.artist ? ' / ' + r.meta.artist : ''}` : ''}`));
     u.result.append(arrow, text);
 
     const dl = el('button', 'btn primary tiny', '下载音频');
@@ -233,12 +247,14 @@ function resetItem(item) {
   if (item.result && item.result.coverUrl) URL.revokeObjectURL(item.result.coverUrl);
   item.status = 'queued'; item.progress = 0; item.result = null;
   item.error = ''; item.code = ''; item.platform = null; item.methodLabel = ''; item.cancelled = false;
+  item.stage = '';
   updateCard(item);
   updateStats();
 }
 
 function enqueue(item) {
-  item.status = 'queued'; item.progress = 0;
+  item.status = 'queued'; item.progress = 0; item.stage = '';
+  item.wantTarget = state.target;
   updateCard(item);
   state.queue.push({ item });
 }
@@ -263,10 +279,22 @@ function completeItem(item, result) {
     audio, coverUrl, coverBytes, coverMime: cover ? (cover.mime || 'image/jpeg') : null,
     ext: result.ext, formatLabel: result.formatLabel, mime: result.mime,
     suggestedName: result.suggestedName, meta: result.meta || {},
+    transcodedFrom: result.transcodedFrom || '',
+    sourceFormatLabel: result.sourceFormatLabel || '',
   };
-  item.status = 'done'; item.progress = 1;
+  item.status = 'done'; item.progress = 1; item.stage = '';
   item.platform = result.platform; item.methodLabel = result.methodLabel;
   updateCard(item); updateStats();
+  // 处理期间用户切换了输出格式：完成后再按新格式重跑一次
+  if (item.wantTarget && item.wantTarget !== state.target && state.items.has(item.id)) {
+    setTimeout(() => {
+      if (state.items.has(item.id) && item.status === 'done') {
+        resetItem(item);
+        enqueue(item);
+        schedule();
+      }
+    }, 0);
+  }
 }
 
 function failItem(item, message, code) {
@@ -322,9 +350,156 @@ function onWorkerMessage(event) {
   if (!h) return;
   state.handlers.delete(msg.id);
   h.slot.busy = false;
-  if (msg.type === 'DONE') completeItem(h.task.item, msg.result);
+  if (msg.type === 'DONE') handleDecrypted(h.task.item, msg.result);
   else if (msg.type === 'ERROR') failItem(h.task.item, msg.message, msg.code);
   schedule();
+}
+
+// ---------------------------------------------------------------- 转码
+function ensureEncodeWorker() {
+  if (state.encodeWorker) return state.encodeWorker;
+  if (state.encodeDead || location.protocol === 'file:') return null;
+  try {
+    const worker = new Worker(new URL('./encode-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = onEncodeMessage;
+    worker.onerror = () => {
+      console.warn('编码 Worker 不可用，切换为主线程编码');
+      state.encodeDead = true;
+      state.encodeWorker = null;
+    };
+    state.encodeWorker = worker;
+    return worker;
+  } catch {
+    state.encodeDead = true;
+    return null;
+  }
+}
+
+function onEncodeMessage(event) {
+  const msg = event.data || {};
+  const h = state.encodeHandlers.get(msg.id);
+  if (!h) return;
+  if (msg.type === 'ENCODE_PROGRESS') {
+    if (h.onProgress) h.onProgress(msg.progress);
+    return;
+  }
+  state.encodeHandlers.delete(msg.id);
+  if (msg.type === 'ENCODE_DONE') {
+    h.resolve(msg.payload);
+  } else {
+    h.reject(Object.assign(new Error(msg.message || '编码失败'), { code: msg.code || 'ENCODE_FAILED' }));
+  }
+}
+
+function encodeViaWorker(worker, payload, onProgress) {
+  return new Promise((resolve, reject) => {
+    const id = state.nextTaskId++;
+    state.encodeHandlers.set(id, { resolve, reject, onProgress });
+    try {
+      worker.postMessage({ id, type: 'ENCODE', payload }, payload.channels);
+    } catch (err) {
+      state.encodeHandlers.delete(id);
+      reject(err);
+    }
+  });
+}
+
+async function encodeOnMainThread(payload, onProgress) {
+  const channels = payload.channels.map((buffer) => new Float32Array(buffer));
+  if (payload.target === 'mp3') {
+    const { encodeMp3 } = await import('./encode/mp3.js');
+    const bytes = encodeMp3(channels, payload.sampleRate, payload.bitrate, onProgress);
+    return { audioBuffer: bytes.buffer, ext: '.mp3', mime: 'audio/mpeg', formatLabel: `MP3 · ${payload.bitrate} kbps` };
+  }
+  if (payload.target === 'flac') {
+    const { encodeFlac } = await import('./encode/flac.js');
+    const bytes = encodeFlac(channels, payload.sampleRate, payload.tags, onProgress);
+    return { audioBuffer: bytes.buffer, ext: '.flac', mime: 'audio/flac', formatLabel: 'FLAC 无损' };
+  }
+  const { encodeWav } = await import('./encode/wav.js');
+  const bytes = encodeWav(channels, payload.sampleRate, onProgress);
+  return { audioBuffer: bytes.buffer, ext: '.wav', mime: 'audio/wav', formatLabel: 'WAV PCM 16-bit' };
+}
+
+function enqueueTranscode(fn) {
+  return new Promise((resolve, reject) => {
+    state.transcodeQueue.push({ fn, resolve, reject });
+    runTranscodeQueue();
+  });
+}
+
+async function runTranscodeQueue() {
+  if (state.transcodeRunning) return;
+  state.transcodeRunning = true;
+  while (state.transcodeQueue.length) {
+    const job = state.transcodeQueue.shift();
+    try {
+      job.resolve(await job.fn());
+    } catch (err) {
+      job.reject(err);
+    }
+  }
+  state.transcodeRunning = false;
+}
+
+async function handleDecrypted(item, result) {
+  if (!state.items.has(item.id) || item.cancelled) { updateStats(); return; }
+  try {
+    const finalResult = await transcodeIfNeeded(item, result);
+    completeItem(item, finalResult);
+  } catch (err) {
+    failItem(item, (err && err.message) || '转码失败', (err && err.code) || 'TRANSCODE_FAILED');
+  }
+}
+
+// 源格式与目标一致时直接透传，不做二次编码
+async function transcodeIfNeeded(item, result) {
+  const target = item.wantTarget || state.target;
+  if (target === 'original') return result;
+  const srcExt = String(result.ext || '').replace('.', '').toLowerCase();
+  if (target === srcExt) {
+    return { ...result, passthrough: true, formatLabel: `${result.formatLabel} · 原样输出` };
+  }
+
+  return enqueueTranscode(async () => {
+    const bytes = new Uint8Array(result.audioBuffer);
+    item.stage = 'decode';
+    item.progress = 0;
+    updateCard(item);
+    const pcm = await decodeToPcm(bytes, target);
+    if (!state.items.has(item.id) || item.cancelled) return result;
+
+    item.stage = 'encode';
+    updateCard(item);
+    const payload = {
+      channels: pcm.channels.map((channel) => channel.buffer),
+      sampleRate: pcm.sampleRate,
+      target,
+      bitrate: state.bitrate,
+      tags: {
+        title: result.meta.title || '',
+        artist: result.meta.artist || '',
+        album: result.meta.album || '',
+      },
+    };
+    const onProgress = (p) => updateProgress(item, p);
+    const worker = ensureEncodeWorker();
+    const encoded = worker
+      ? await encodeViaWorker(worker, payload, onProgress)
+      : await encodeOnMainThread(payload, onProgress);
+
+    const base = stripExtension(result.suggestedName || item.name);
+    return {
+      ...result,
+      audioBuffer: encoded.audioBuffer,
+      ext: encoded.ext,
+      mime: encoded.mime,
+      formatLabel: encoded.formatLabel + (pcm.resampled ? ` · ${Math.round(pcm.sampleRate / 1000)} kHz` : ''),
+      suggestedName: `${safeName(base)}${encoded.ext}`,
+      transcodedFrom: result.ext,
+      sourceFormatLabel: result.formatLabel,
+    };
+  });
 }
 
 function schedule() {
@@ -366,7 +541,7 @@ async function scheduleMain() {
       const buffer = await item.file.arrayBuffer();
       if (state.mask) setKgmMask(state.mask);
       const result = decryptFile(new Uint8Array(buffer), item.name, (p) => updateProgress(item, p));
-      completeItem(item, {
+      const mapped = {
         audioBuffer: result.data.buffer, ext: result.ext, formatLabel: result.formatLabel,
         mime: result.mime, platform: result.platform, methodLabel: result.methodLabel,
         suggestedName: result.suggestedName,
@@ -375,13 +550,60 @@ async function scheduleMain() {
           title: result.meta.title || '', artist: result.meta.artist || '', album: result.meta.album || '',
           cover: result.meta.cover ? { coverBuffer: result.meta.cover.bytes.buffer, mime: result.meta.cover.mime } : null,
         },
-      });
+      };
+      completeItem(item, await transcodeIfNeeded(item, mapped));
     } catch (err) {
       failItem(item, err.message, err.code);
     }
     await new Promise((r) => setTimeout(r, 0));
   }
   state.mainRunning = false;
+}
+
+// ---------------------------------------------------------------- 输出格式
+function renderFormatUI() {
+  for (const btn of refs.formatOptions.querySelectorAll('.fmt-pill')) {
+    const active = btn.dataset.format === state.target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  refs.formatHint.textContent = TARGETS[state.target].hint;
+  refs.bitrateWrap.hidden = state.target !== 'mp3';
+}
+
+function reprocessAll() {
+  const pending = [...state.items.values()].filter((i) => i.status === 'done' || i.status === 'error');
+  for (const item of pending) {
+    resetItem(item);
+    enqueue(item);
+  }
+  if (pending.length) {
+    toast(`已切换为 ${TARGETS[state.target].label}，正在重新处理 ${pending.length} 个文件`);
+    schedule();
+  }
+}
+
+function setTarget(target) {
+  if (!TARGETS[target] || state.target === target) return;
+  state.target = target;
+  // 还在排队的任务直接用新格式，无需先跑一遍旧格式
+  for (const item of state.items.values()) {
+    if (item.status === 'queued') item.wantTarget = target;
+  }
+  renderFormatUI();
+  reprocessAll();
+}
+
+function initFormatUI() {
+  refs.formatOptions.addEventListener('click', (e) => {
+    const btn = e.target.closest('.fmt-pill');
+    if (btn) setTarget(btn.dataset.format);
+  });
+  refs.mp3Bitrate.addEventListener('change', () => {
+    state.bitrate = Number(refs.mp3Bitrate.value) || 192;
+    if (state.target === 'mp3') reprocessAll();
+  });
+  renderFormatUI();
 }
 
 // ---------------------------------------------------------------- 下载
@@ -545,6 +767,7 @@ refs.btnClear.addEventListener('click', () => {
 });
 
 renderMatrix();
+initFormatUI();
 updateMaskStatus();
 initWorkers();
 updateStats();

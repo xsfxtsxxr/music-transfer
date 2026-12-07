@@ -167,6 +167,45 @@ section { scroll-margin-top: 84px; }
 .dz-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 22px; }
 .dz-chips span { font-family: ui-monospace, monospace; font-size: 11px; color: var(--text-3); padding: 4px 9px; border-radius: 6px; background: rgba(255, 255, 255, .045); border: 1px solid var(--line); }
 
+.format-bar {
+  margin-top: 18px;
+  padding: 16px 20px;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .04), rgba(255, 255, 255, .015));
+}
+.format-title { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--text-3); }
+.format-hint { margin-top: 3px; font-size: 12.5px; color: var(--text-2); }
+.format-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.format-options {
+  display: flex; gap: 4px; padding: 4px;
+  background: rgba(0, 0, 0, .3);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.fmt-pill {
+  border: 0; background: transparent; color: var(--text-2); cursor: pointer;
+  padding: 7px 15px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+  transition: background .18s, color .18s, box-shadow .18s;
+}
+.fmt-pill:hover { color: var(--text); background: var(--surface-2); }
+.fmt-pill.active {
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), #ff7d4d);
+  box-shadow: 0 4px 16px rgba(255, 91, 82, .28);
+}
+.bitrate-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); }
+.bitrate-wrap[hidden] { display: none; }
+.bitrate-wrap select {
+  appearance: none; cursor: pointer;
+  padding: 7px 12px; border-radius: 8px;
+  background: rgba(0, 0, 0, .3);
+  border: 1px solid var(--line-strong);
+  color: var(--text); font-size: 12.5px;
+}
+.bitrate-wrap select:focus { outline: none; border-color: var(--accent); }
+
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin: 20px 0 16px; }
 .stats { display: flex; gap: 26px; flex-wrap: wrap; }
 .stat { display: flex; flex-direction: column; line-height: 1.25; }

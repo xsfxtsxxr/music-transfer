@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>编码往返验证</title></head>
+<body>
+<pre id="out">RUNNING</pre>
+<script type="module">
+import { encodeWav } from '../src/encode/wav.js';
+import { encodeFlac } from '../src/encode/flac.js';
+import { encodeMp3 } from '../src/encode/mp3.js';
+
+const out = document.getElementById('out');
+const log = (obj) => { out.textContent = JSON.stringify(obj, null, 2); };
+
+function sine(rate, seconds, freq, amp, phase = 0) {
+  const n = Math.round(rate * seconds);
+  const data = new Float32Array(n);
+  for (let i = 0; i < n; i++) data[i] = Math.sin((i / rate) * 2 * Math.PI * freq + phase) * amp;
+  return data;
+}
+
+async function decodeAt(bytes, rate) {
+  const ctx = new OfflineAudioContext(1, 1, rate);
+  const buf = await ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  return buf;
+}
+
+function compareChannel(a, b, tolerance) {
+  const n = Math.min(a.length, b.length);
+  let maxDiff = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const d = Math.abs(a[i] - b[i]);
+    if (d > maxDiff) maxDiff = d;
+    sum += d;
+  }
+  return { maxDiff: +maxDiff.toFixed(6), meanDiff: +(sum / n).toFixed(6), samples: n, ok: maxDiff <= tolerance };
+}
+
+(async () => {
+  const result = {};
+  const rate = 44100;
+  const L = sine(rate, 1.5, 440, 0.6);
+  const R = sine(rate, 1.5, 660, 0.4, 0.7);
+
+  try {
+    // WAV 往返
+    const wav = encodeWav([L, R], rate);
+    const wavBuf = await decodeAt(wav, rate);
+    result.wav = {
+      bytes: wav.length,
+      decodedRate: wavBuf.sampleRate,
+      duration: +wavBuf.duration.toFixed(3),
+      ch0: compareChannel(wavBuf.getChannelData(0), L, 0.0001),
+      ch1: compareChannel(wavBuf.getChannelData(1), R, 0.0001),
+    };
+
+    // FLAC 往返
+    const flac = encodeFlac([L, R], rate, { title: '往返测试', artist: '音锁', album: '验证' });
+    const flacBuf = await decodeAt(flac, rate);
+    result.flac = {
+      bytes: flac.length,
+      decodedRate: flacBuf.sampleRate,
+      duration: +flacBuf.duration.toFixed(3),
+      channels: flacBuf.numberOfChannels,
+      ch0: compareChannel(flacBuf.getChannelData(0), L, 0.0001),
+      ch1: compareChannel(flacBuf.getChannelData(1), R, 0.0001),
+      ratioVsWav: +(flac.length / wav.length).toFixed(3),
+    };
+
+    // FLAC 48kHz 单声道
+    const mono = sine(48000, 0.8, 220, 0.5);
+    const flac48 = encodeFlac([mono], 48000);
+    const flac48Buf = await decodeAt(flac48, 48000);
+    result.flac48k = {
+      bytes: flac48.length,
+      decodedRate: flac48Buf.sampleRate,
+      duration: +flac48Buf.duration.toFixed(3),
+      ch0: compareChannel(flac48Buf.getChannelData(0), mono, 0.0001),
+    };
+
+    // MP3 往返（有损：看时长/峰值/相关性）
+    const mp3 = encodeMp3([L, R], rate, 192);
+    const mp3Buf = await decodeAt(mp3, rate);
+    const decoded = mp3Buf.getChannelData(0);
+    let dot = 0, na = 0, nb = 0, peak = 0;
+    for (let i = 0; i < Math.min(decoded.length, L.length); i++) {
+      dot += decoded[i] * L[i];
+      na += decoded[i] * decoded[i];
+      nb += L[i] * L[i];
+      peak = Math.max(peak, Math.abs(decoded[i]));
+    }
+    result.mp3 = {
+      bytes: mp3.length,
+      decodedRate: mp3Buf.sampleRate,
+      duration: +mp3Buf.duration.toFixed(3),
+      channels: mp3Buf.numberOfChannels,
+      correlation: +(dot / Math.sqrt(na * nb)).toFixed(4),
+      peak: +peak.toFixed(3),
+      ratioVsWav: +(mp3.length / wav.length).toFixed(3),
+    };
+  } catch (err) {
+    result.fatal = String((err && err.stack) || err);
+  }
+  log(result);
+})();
+</script>
+</body>
+</html>
